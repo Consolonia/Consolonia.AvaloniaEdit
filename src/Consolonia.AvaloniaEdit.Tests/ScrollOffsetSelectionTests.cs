@@ -41,8 +41,14 @@ namespace Consolonia.AvaloniaEdit.Tests
         [Test]
         public async Task ClickingBelowDocumentAfterScrollingToBottomDoesNotOverflowTheStack()
         {
+            bool savedWordWrap = false;
+            double savedWidth = double.NaN;
+            double savedHeight = double.NaN;
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
+                savedWordWrap = Editor.WordWrap;
+                savedWidth = Editor.Width;
+                savedHeight = Editor.Height;
                 Editor.WordWrap = true;
                 Editor.Width = 40;
                 Editor.Height = 10;
@@ -50,39 +56,53 @@ namespace Consolonia.AvaloniaEdit.Tests
                 Editor.CaretOffset = 0;
                 Editor.TextArea.ClearSelection();
             });
-            await WaitRenderedAsync();
-
-            Point editorPoint = await Dispatcher.UIThread.InvokeAsync(() =>
+            try
             {
-                Window window = ((IClassicDesktopStyleApplicationLifetime)Application.Current!.ApplicationLifetime!)
-                    .MainWindow!;
-                Point origin = Editor.TranslatePoint(new Point(0, 0), window) ?? new Point(0, 0);
-                return new Point(origin.X + 20, origin.Y + 2);
-            });
+                await WaitRenderedAsync();
 
-            for (int i = 0; i < 20; i++)
-                await Mouse(RawPointerEventType.Wheel, editorPoint, new Vector(0, -3));
+                Point editorPoint = await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    Window window = ((IClassicDesktopStyleApplicationLifetime)Application.Current!.ApplicationLifetime!)
+                        .MainWindow!;
+                    Point origin = Editor.TranslatePoint(new Point(0, 0), window) ?? new Point(0, 0);
+                    return new Point(origin.X + 20, origin.Y + 2);
+                });
 
-            double scrolledTo = await Dispatcher.UIThread.InvokeAsync(() => Editor.TextArea.TextView.ScrollOffset.Y);
-            Assert.That(scrolledTo, Is.GreaterThan(0), "the document must scroll down so empty space is below the text");
+                for (int i = 0; i < 20; i++)
+                    await Mouse(RawPointerEventType.Wheel, editorPoint, new Vector(0, -3));
 
-            var clickPoint = new Point(editorPoint.X, editorPoint.Y + 6);
-            await Mouse(RawPointerEventType.Move, clickPoint);
-            await Mouse(RawPointerEventType.LeftButtonDown, clickPoint,
-                modifiers: RawInputModifiers.LeftMouseButton);
-            await Mouse(RawPointerEventType.LeftButtonUp, clickPoint);
-            await WaitRenderedAsync();
+                double scrolledTo = await Dispatcher.UIThread.InvokeAsync(() => Editor.TextArea.TextView.ScrollOffset.Y);
+                Assert.That(scrolledTo, Is.GreaterThan(0), "the document must scroll down so empty space is below the text");
 
-            (Vector offset, int caretOffset, int textLength) = await Dispatcher.UIThread.InvokeAsync(
-                () => (Editor.TextArea.TextView.ScrollOffset, Editor.TextArea.Caret.Offset,
-                    Editor.Document.TextLength));
+                var clickPoint = new Point(editorPoint.X, editorPoint.Y + 6);
+                await Mouse(RawPointerEventType.Move, clickPoint);
+                await Mouse(RawPointerEventType.LeftButtonDown, clickPoint,
+                    modifiers: RawInputModifiers.LeftMouseButton);
+                await Mouse(RawPointerEventType.LeftButtonUp, clickPoint);
+                await WaitRenderedAsync();
 
-            Assert.Multiple(() =>
+                (Vector offset, int caretOffset, int textLength) = await Dispatcher.UIThread.InvokeAsync(
+                    () => (Editor.TextArea.TextView.ScrollOffset, Editor.TextArea.Caret.Offset,
+                        Editor.Document.TextLength));
+
+                Assert.Multiple(() =>
+                {
+                    Assert.That(offset.Y % 1, Is.Zero, "the scroll offset must stay on whole console cells");
+                    Assert.That(caretOffset, Is.EqualTo(textLength),
+                        "clicking below the document must place the caret at the end of the document");
+                });
+            }
+            finally
             {
-                Assert.That(offset.Y % 1, Is.Zero, "the scroll offset must stay on whole console cells");
-                Assert.That(caretOffset, Is.EqualTo(textLength),
-                    "clicking below the document must place the caret at the end of the document");
-            });
+                // The editor is shared by the whole test run: leave the layout as it was for other fixtures.
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    Editor.WordWrap = savedWordWrap;
+                    Editor.Width = savedWidth;
+                    Editor.Height = savedHeight;
+                });
+                await WaitRenderedAsync();
+            }
         }
     }
 }

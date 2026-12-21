@@ -27,7 +27,9 @@ namespace Consolonia.AvaloniaEdit
         private static readonly FieldInfo ScrollOffsetChangedField =
             typeof(TextView).GetField("ScrollOffsetChanged", BindingFlags.Instance | BindingFlags.NonPublic);
 
-        private static readonly ConditionalWeakTable<TextView, EventHandler> UnwrappedHandlers = new();
+        private static readonly ConditionalWeakTable<TextView, GuardedHandlers> Guarded = new();
+
+        private sealed record GuardedHandlers(EventHandler Inner, EventHandler Wrapper);
 
         public static void Attach(TextView textView)
         {
@@ -41,11 +43,24 @@ namespace Consolonia.AvaloniaEdit
         public static void Detach(TextView textView)
         {
             textView.ScrollOffsetChanged -= OnScrollOffsetChanged;
-            if (UnwrappedHandlers.TryGetValue(textView, out EventHandler unwrapped))
+            if (!Guarded.TryGetValue(textView, out GuardedHandlers guarded))
+                return;
+
+            Guarded.Remove(textView);
+            if (ScrollOffsetChangedField?.GetValue(textView) is not EventHandler current)
+                return;
+
+            // Unwrap from the current invocation list rather than restoring an old snapshot: the snapping
+            // callback was unsubscribed above and must stay removed, while subscriptions added after Attach
+            // must be kept.
+            EventHandler rebuilt = null;
+            foreach (Delegate handler in current.GetInvocationList())
             {
-                UnwrappedHandlers.Remove(textView);
-                ScrollOffsetChangedField?.SetValue(textView, unwrapped);
+                Delegate candidate = ReferenceEquals(handler, guarded.Wrapper) ? guarded.Inner : handler;
+                rebuilt = rebuilt == null ? (EventHandler)candidate : (EventHandler)Delegate.Combine(rebuilt, candidate);
             }
+
+            ScrollOffsetChangedField.SetValue(textView, rebuilt);
         }
 
         private static void OnScrollOffsetChanged(object sender, EventArgs e)
@@ -74,10 +89,12 @@ namespace Consolonia.AvaloniaEdit
         private static void GuardSelectionScrollHandler(TextView textView)
         {
             if (ScrollOffsetChangedField?.GetValue(textView) is not EventHandler handlers
-                || UnwrappedHandlers.TryGetValue(textView, out _))
+                || Guarded.TryGetValue(textView, out _))
                 return;
 
             EventHandler rebuilt = null;
+            EventHandler selectionHandler = null;
+            EventHandler guardedWrapper = null;
             bool guarded = false;
             foreach (Delegate handler in handlers.GetInvocationList())
             {
@@ -86,7 +103,7 @@ namespace Consolonia.AvaloniaEdit
                 {
                     var inner = (EventHandler)handler;
                     bool running = false;
-                    candidate = new EventHandler((sender, e) =>
+                    guardedWrapper = new EventHandler((sender, e) =>
                     {
                         if (running)
                             return;
@@ -100,6 +117,8 @@ namespace Consolonia.AvaloniaEdit
                             running = false;
                         }
                     });
+                    selectionHandler = inner;
+                    candidate = guardedWrapper;
                     guarded = true;
                 }
 
@@ -109,7 +128,7 @@ namespace Consolonia.AvaloniaEdit
             if (!guarded)
                 return;
 
-            UnwrappedHandlers.Add(textView, handlers);
+            Guarded.Add(textView, new GuardedHandlers(selectionHandler, guardedWrapper));
             ScrollOffsetChangedField.SetValue(textView, rebuilt);
         }
     }
