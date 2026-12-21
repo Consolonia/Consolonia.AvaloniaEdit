@@ -1,0 +1,88 @@
+using System;
+using System.Reflection;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Input;
+using Avalonia.Input.Raw;
+using Avalonia.Threading;
+using Consolonia.AvaloniaEdit.Tests.Base;
+using NUnit.Framework;
+
+namespace Consolonia.AvaloniaEdit.Tests
+{
+    /// <summary>
+    ///     Clicking into the empty space below the document after scrolling to the bottom must not send the text
+    ///     view into a SelectionMouseHandler / MakeVisible feedback loop, see issue #9.
+    /// </summary>
+    [TestFixture]
+    public class ScrollOffsetSelectionTests : TextEditorTestsBase
+    {
+        private const string IssueText =
+            "This is a test! asd asd asd asd asd asd asd asd asd asd asd asd asd\n" +
+            "\n\nqweqweqweqew\n\n\n\n\nqweqeqweqwe\n\n\n\n\nqweqweqwe";
+
+        /// <summary>
+        ///     Consolonia.NUnit 12.1.4.21 has no public mouse input helper, the console exposes its input through the
+        ///     MouseEvent event, so raise it directly.
+        /// </summary>
+        private async Task Mouse(RawPointerEventType type, Point point, Vector? wheelDelta = null,
+            RawInputModifiers modifiers = RawInputModifiers.None)
+        {
+            FieldInfo field = typeof(Consolonia.NUnit.UnitTestConsole).GetField("MouseEvent",
+                BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var handler =
+                (Action<RawPointerEventType, Point, Vector?, RawInputModifiers>)field.GetValue(UITest)!;
+            await Dispatcher.UIThread.InvokeAsync(() => handler(type, point, wheelDelta, modifiers));
+            await UITest.WaitRendered();
+        }
+
+        [Test]
+        public async Task ClickingBelowDocumentAfterScrollingToBottomDoesNotOverflowTheStack()
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                Editor.WordWrap = true;
+                Editor.Width = 40;
+                Editor.Height = 10;
+                Editor.Document.Text = IssueText;
+                Editor.CaretOffset = 0;
+                Editor.TextArea.ClearSelection();
+            });
+            await WaitRenderedAsync();
+
+            Point editorPoint = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                Window window = ((IClassicDesktopStyleApplicationLifetime)Application.Current!.ApplicationLifetime!)
+                    .MainWindow!;
+                Point origin = Editor.TranslatePoint(new Point(0, 0), window) ?? new Point(0, 0);
+                return new Point(origin.X + 20, origin.Y + 2);
+            });
+
+            for (int i = 0; i < 20; i++)
+                await Mouse(RawPointerEventType.Wheel, editorPoint, new Vector(0, -3));
+
+            double scrolledTo = await Dispatcher.UIThread.InvokeAsync(() => Editor.TextArea.TextView.ScrollOffset.Y);
+            Assert.That(scrolledTo, Is.GreaterThan(0), "the document must scroll down so empty space is below the text");
+
+            var clickPoint = new Point(editorPoint.X, editorPoint.Y + 6);
+            await Mouse(RawPointerEventType.Move, clickPoint);
+            await Mouse(RawPointerEventType.LeftButtonDown, clickPoint,
+                modifiers: RawInputModifiers.LeftMouseButton);
+            await Mouse(RawPointerEventType.LeftButtonUp, clickPoint);
+            await WaitRenderedAsync();
+
+            (Vector offset, int caretOffset, int textLength) = await Dispatcher.UIThread.InvokeAsync(
+                () => (Editor.TextArea.TextView.ScrollOffset, Editor.TextArea.Caret.Offset,
+                    Editor.Document.TextLength));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(offset.Y % 1, Is.Zero, "the scroll offset must stay on whole console cells");
+                Assert.That(caretOffset, Is.EqualTo(textLength),
+                    "clicking below the document must place the caret at the end of the document");
+            });
+        }
+    }
+}

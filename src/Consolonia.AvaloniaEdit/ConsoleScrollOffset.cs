@@ -1,4 +1,6 @@
 using System;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using Avalonia;
 using Avalonia.Controls.Primitives;
 using AvaloniaEdit.Rendering;
@@ -22,17 +24,28 @@ namespace Consolonia.AvaloniaEdit
     /// </remarks>
     internal static class ConsoleScrollOffset
     {
+        private static readonly FieldInfo ScrollOffsetChangedField =
+            typeof(TextView).GetField("ScrollOffsetChanged", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private static readonly ConditionalWeakTable<TextView, EventHandler> UnwrappedHandlers = new();
+
         public static void Attach(TextView textView)
         {
             // subscribing is idempotent so that switching the attached property on twice does not snap twice
             textView.ScrollOffsetChanged -= OnScrollOffsetChanged;
             textView.ScrollOffsetChanged += OnScrollOffsetChanged;
+            GuardSelectionScrollHandler(textView);
             Snap(textView);
         }
 
         public static void Detach(TextView textView)
         {
             textView.ScrollOffsetChanged -= OnScrollOffsetChanged;
+            if (UnwrappedHandlers.TryGetValue(textView, out EventHandler unwrapped))
+            {
+                UnwrappedHandlers.Remove(textView);
+                ScrollOffsetChangedField?.SetValue(textView, unwrapped);
+            }
         }
 
         private static void OnScrollOffsetChanged(object sender, EventArgs e)
@@ -49,6 +62,55 @@ namespace Consolonia.AvaloniaEdit
                 return;
 
             ((IScrollable)textView).Offset = aligned;
+        }
+
+        /// <summary>
+        ///     AvaloniaEdit's SelectionMouseHandler.ExtendSelectionToMouse() calls BringCaretToView(5.0) and the 5px
+        ///     border is half of a 10-row console viewport. Clicking in the blank space below the document makes
+        ///     MakeVisible() alternate between two offsets, and every ScrollOffsetChanged event re-enters
+        ///     ExtendSelectionToMouse() until the stack overflows. The guard ignores the nested notification while
+        ///     the handler is already running; the outer call finishes the selection update on its own.
+        /// </summary>
+        private static void GuardSelectionScrollHandler(TextView textView)
+        {
+            if (ScrollOffsetChangedField?.GetValue(textView) is not EventHandler handlers
+                || UnwrappedHandlers.TryGetValue(textView, out _))
+                return;
+
+            EventHandler rebuilt = null;
+            bool guarded = false;
+            foreach (Delegate handler in handlers.GetInvocationList())
+            {
+                Delegate candidate = handler;
+                if (handler.Target?.GetType().FullName == "AvaloniaEdit.Editing.SelectionMouseHandler")
+                {
+                    var inner = (EventHandler)handler;
+                    bool running = false;
+                    candidate = new EventHandler((sender, e) =>
+                    {
+                        if (running)
+                            return;
+                        running = true;
+                        try
+                        {
+                            inner(sender, e);
+                        }
+                        finally
+                        {
+                            running = false;
+                        }
+                    });
+                    guarded = true;
+                }
+
+                rebuilt = rebuilt == null ? (EventHandler)candidate : (EventHandler)Delegate.Combine(rebuilt, candidate);
+            }
+
+            if (!guarded)
+                return;
+
+            UnwrappedHandlers.Add(textView, handlers);
+            ScrollOffsetChangedField.SetValue(textView, rebuilt);
         }
     }
 }
