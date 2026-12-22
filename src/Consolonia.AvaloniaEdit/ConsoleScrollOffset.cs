@@ -30,14 +30,6 @@ namespace Consolonia.AvaloniaEdit
 
         private static readonly ConditionalWeakTable<TextView, GuardedHandlers> Guarded = new();
 
-        private sealed class GuardedHandlers
-        {
-            public EventHandler Inner { get; init; }
-            public EventHandler Wrapper { get; init; }
-            public TextArea TextArea { get; init; }
-            public EventHandler ActiveInputHandlerChanged { get; init; }
-        }
-
         public static void Attach(TextView textView)
         {
             // subscribing is idempotent so that switching the attached property on twice does not snap twice
@@ -68,7 +60,9 @@ namespace Consolonia.AvaloniaEdit
                 Delegate candidate = guarded.Wrapper != null && ReferenceEquals(handler, guarded.Wrapper)
                     ? guarded.Inner
                     : handler;
-                rebuilt = rebuilt == null ? (EventHandler)candidate : (EventHandler)Delegate.Combine(rebuilt, candidate);
+                rebuilt = rebuilt == null
+                    ? (EventHandler)candidate
+                    : (EventHandler)Delegate.Combine(rebuilt, candidate);
             }
 
             ScrollOffsetChangedField.SetValue(textView, rebuilt);
@@ -153,13 +147,14 @@ namespace Consolonia.AvaloniaEdit
                     textArea = GetTextArea(raw.Target) ?? textArea;
                 }
 
-                rebuilt = rebuilt == null ? (EventHandler)candidate : (EventHandler)Delegate.Combine(rebuilt, candidate);
+                rebuilt = rebuilt == null
+                    ? (EventHandler)candidate
+                    : (EventHandler)Delegate.Combine(rebuilt, candidate);
             }
 
             if (wrapperHandler == null)
             {
                 if (existing != null)
-                {
                     // Stay subscribed to ActiveInputHandlerChanged while the text view is attached so that a
                     // later restore of the default input handler is guarded again.
                     if (!ReferenceEquals(existing.Inner, null) || !ReferenceEquals(existing.Wrapper, null))
@@ -173,7 +168,6 @@ namespace Consolonia.AvaloniaEdit
                             ActiveInputHandlerChanged = existing.ActiveInputHandlerChanged
                         });
                     }
-                }
 
                 if (changed || !ReferenceEquals(rebuilt, handlers))
                     ScrollOffsetChangedField.SetValue(textView, rebuilt ?? handlers);
@@ -201,9 +195,7 @@ namespace Consolonia.AvaloniaEdit
                 (existing?.TextArea == null ||
                  !ReferenceEquals(existing.TextArea, textArea) ||
                  existing.ActiveInputHandlerChanged == null))
-            {
                 textArea.ActiveInputHandlerChanged += activeInputHandlerChanged;
-            }
 
             Guarded.Remove(textView);
             Guarded.Add(textView, new GuardedHandlers
@@ -220,7 +212,7 @@ namespace Consolonia.AvaloniaEdit
         private static EventHandler CreateGuardedWrapper(EventHandler inner)
         {
             bool running = false;
-            return new EventHandler((sender, e) =>
+            return (sender, e) =>
             {
                 if (running)
                     return;
@@ -233,7 +225,7 @@ namespace Consolonia.AvaloniaEdit
                 {
                     running = false;
                 }
-            });
+            };
         }
 
         private static bool IsHandlerAttached(object target)
@@ -262,6 +254,14 @@ namespace Consolonia.AvaloniaEdit
         private static TextArea GetTextArea(object target)
         {
             return (target as ITextAreaInputHandler)?.TextArea;
+        }
+
+        private sealed class GuardedHandlers
+        {
+            public EventHandler Inner { get; init; }
+            public EventHandler Wrapper { get; init; }
+            public TextArea TextArea { get; init; }
+            public EventHandler ActiveInputHandlerChanged { get; init; }
         }
     }
 }

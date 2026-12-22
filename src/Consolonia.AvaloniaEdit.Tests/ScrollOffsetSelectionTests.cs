@@ -11,6 +11,7 @@ using Avalonia.Threading;
 using AvaloniaEdit.Editing;
 using AvaloniaEdit.Rendering;
 using Consolonia.AvaloniaEdit.Tests.Base;
+using Consolonia.NUnit;
 using NUnit.Framework;
 
 namespace Consolonia.AvaloniaEdit.Tests
@@ -39,6 +40,7 @@ namespace Consolonia.AvaloniaEdit.Tests
             {
             }
         }
+
         private const string IssueText =
             "This is a test! asd asd asd asd asd asd asd asd asd asd asd asd asd\n" +
             "\n\nqweqweqweqew\n\n\n\n\nqweqeqweqwe\n\n\n\n\nqweqweqwe";
@@ -50,7 +52,7 @@ namespace Consolonia.AvaloniaEdit.Tests
         private async Task Mouse(RawPointerEventType type, Point point, Vector? wheelDelta = null,
             RawInputModifiers modifiers = RawInputModifiers.None)
         {
-            FieldInfo field = typeof(Consolonia.NUnit.UnitTestConsole).GetField("MouseEvent",
+            FieldInfo field = typeof(UnitTestConsole).GetField("MouseEvent",
                 BindingFlags.Instance | BindingFlags.NonPublic)!;
             var handler =
                 (Action<RawPointerEventType, Point, Vector?, RawInputModifiers>)field.GetValue(UITest)!;
@@ -91,8 +93,10 @@ namespace Consolonia.AvaloniaEdit.Tests
                 for (int i = 0; i < 20; i++)
                     await Mouse(RawPointerEventType.Wheel, editorPoint, new Vector(0, -3));
 
-                double scrolledTo = await Dispatcher.UIThread.InvokeAsync(() => Editor.TextArea.TextView.ScrollOffset.Y);
-                Assert.That(scrolledTo, Is.GreaterThan(0), "the document must scroll down so empty space is below the text");
+                double scrolledTo =
+                    await Dispatcher.UIThread.InvokeAsync(() => Editor.TextArea.TextView.ScrollOffset.Y);
+                Assert.That(scrolledTo, Is.GreaterThan(0),
+                    "the document must scroll down so empty space is below the text");
 
                 var clickPoint = new Point(editorPoint.X, editorPoint.Y + 6);
                 await Mouse(RawPointerEventType.Move, clickPoint);
@@ -101,9 +105,9 @@ namespace Consolonia.AvaloniaEdit.Tests
                 await Mouse(RawPointerEventType.LeftButtonUp, clickPoint);
                 await WaitRenderedAsync();
 
-                (Vector offset, int caretOffset, int textLength) = await Dispatcher.UIThread.InvokeAsync(
-                    () => (Editor.TextArea.TextView.ScrollOffset, Editor.TextArea.Caret.Offset,
-                        Editor.Document.TextLength));
+                (Vector offset, int caretOffset, int textLength) = await Dispatcher.UIThread.InvokeAsync(() => (
+                    Editor.TextArea.TextView.ScrollOffset, Editor.TextArea.Caret.Offset,
+                    Editor.Document.TextLength));
 
                 Assert.Multiple(() =>
                 {
