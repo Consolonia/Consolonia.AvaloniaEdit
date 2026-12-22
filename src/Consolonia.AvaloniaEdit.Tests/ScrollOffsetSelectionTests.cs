@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
 using Avalonia;
@@ -7,6 +8,8 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input;
 using Avalonia.Input.Raw;
 using Avalonia.Threading;
+using AvaloniaEdit.Editing;
+using AvaloniaEdit.Rendering;
 using Consolonia.AvaloniaEdit.Tests.Base;
 using NUnit.Framework;
 
@@ -19,6 +22,23 @@ namespace Consolonia.AvaloniaEdit.Tests
     [TestFixture]
     public class ScrollOffsetSelectionTests : TextEditorTestsBase
     {
+        private sealed class NoopInputHandler : ITextAreaInputHandler
+        {
+            public NoopInputHandler(TextArea textArea)
+            {
+                TextArea = textArea;
+            }
+
+            public TextArea TextArea { get; }
+
+            public void Attach()
+            {
+            }
+
+            public void Detach()
+            {
+            }
+        }
         private const string IssueText =
             "This is a test! asd asd asd asd asd asd asd asd asd asd asd asd asd\n" +
             "\n\nqweqweqweqew\n\n\n\n\nqweqeqweqwe\n\n\n\n\nqweqweqwe";
@@ -100,6 +120,47 @@ namespace Consolonia.AvaloniaEdit.Tests
                     Editor.WordWrap = savedWordWrap;
                     Editor.Width = savedWidth;
                     Editor.Height = savedHeight;
+                });
+                await WaitRenderedAsync();
+            }
+        }
+
+        [Test]
+        public async Task RestoringDefaultInputHandlerKeepsSelectionScrollHandlerGuarded()
+        {
+            FieldInfo scrollOffsetChangedField = typeof(TextView).GetField("ScrollOffsetChanged",
+                BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+            int RawSelectionHandlerCount()
+            {
+                var handlers = (EventHandler)scrollOffsetChangedField.GetValue(Editor.TextArea.TextView)!;
+                return handlers.GetInvocationList()
+                    .Count(d => d.Target?.GetType().FullName == "AvaloniaEdit.Editing.SelectionMouseHandler");
+            }
+
+            try
+            {
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    TextArea area = Editor.TextArea;
+                    area.ActiveInputHandler = new NoopInputHandler(area);
+                });
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    TextArea area = Editor.TextArea;
+                    area.ActiveInputHandler = area.DefaultInputHandler;
+                });
+
+                Assert.That(RawSelectionHandlerCount(), Is.Zero,
+                    "the restored SelectionMouseHandler subscription must be guarded, not left raw beside a wrapper");
+            }
+            finally
+            {
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    TextArea area = Editor.TextArea;
+                    if (area.ActiveInputHandler is not TextAreaDefaultInputHandler)
+                        area.ActiveInputHandler = area.DefaultInputHandler;
                 });
                 await WaitRenderedAsync();
             }

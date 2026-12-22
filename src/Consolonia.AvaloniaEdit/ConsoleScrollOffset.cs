@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using Avalonia;
 using Avalonia.Controls.Primitives;
+using AvaloniaEdit.Editing;
 using AvaloniaEdit.Rendering;
 
 namespace Consolonia.AvaloniaEdit
@@ -29,7 +30,13 @@ namespace Consolonia.AvaloniaEdit
 
         private static readonly ConditionalWeakTable<TextView, GuardedHandlers> Guarded = new();
 
-        private sealed record GuardedHandlers(EventHandler Inner, EventHandler Wrapper);
+        private sealed class GuardedHandlers
+        {
+            public EventHandler Inner { get; init; }
+            public EventHandler Wrapper { get; init; }
+            public TextArea TextArea { get; init; }
+            public EventHandler ActiveInputHandlerChanged { get; init; }
+        }
 
         public static void Attach(TextView textView)
         {
@@ -47,6 +54,8 @@ namespace Consolonia.AvaloniaEdit
                 return;
 
             Guarded.Remove(textView);
+            if (guarded.TextArea != null)
+                guarded.TextArea.ActiveInputHandlerChanged -= guarded.ActiveInputHandlerChanged;
             if (ScrollOffsetChangedField?.GetValue(textView) is not EventHandler current)
                 return;
 
@@ -56,7 +65,9 @@ namespace Consolonia.AvaloniaEdit
             EventHandler rebuilt = null;
             foreach (Delegate handler in current.GetInvocationList())
             {
-                Delegate candidate = ReferenceEquals(handler, guarded.Wrapper) ? guarded.Inner : handler;
+                Delegate candidate = guarded.Wrapper != null && ReferenceEquals(handler, guarded.Wrapper)
+                    ? guarded.Inner
+                    : handler;
                 rebuilt = rebuilt == null ? (EventHandler)candidate : (EventHandler)Delegate.Combine(rebuilt, candidate);
             }
 
@@ -85,51 +96,172 @@ namespace Consolonia.AvaloniaEdit
         ///     MakeVisible() alternate between two offsets, and every ScrollOffsetChanged event re-enters
         ///     ExtendSelectionToMouse() until the stack overflows. The guard ignores the nested notification while
         ///     the handler is already running; the outer call finishes the selection update on its own.
+        ///     The guard follows TextArea.ActiveInputHandler changes so that switching the active input handler away
+        ///     removes the stale wrapper and restoring the default handler guards the new SelectionMouseHandler
+        ///     subscription, the same way AvaloniaEdit manages its own delegate.
         /// </summary>
         private static void GuardSelectionScrollHandler(TextView textView)
         {
-            if (ScrollOffsetChangedField?.GetValue(textView) is not EventHandler handlers
-                || Guarded.TryGetValue(textView, out _))
+            if (ScrollOffsetChangedField?.GetValue(textView) is not EventHandler handlers)
                 return;
 
+            Guarded.TryGetValue(textView, out GuardedHandlers existing);
+            TextArea textArea = existing?.TextArea;
             EventHandler rebuilt = null;
-            EventHandler selectionHandler = null;
-            EventHandler guardedWrapper = null;
-            bool guarded = false;
+            EventHandler innerHandler = null;
+            EventHandler wrapperHandler = null;
+            bool changed = false;
+
             foreach (Delegate handler in handlers.GetInvocationList())
             {
                 Delegate candidate = handler;
-                if (handler.Target?.GetType().FullName == "AvaloniaEdit.Editing.SelectionMouseHandler")
+                if (existing?.Wrapper != null && ReferenceEquals(handler, existing.Wrapper))
                 {
-                    var inner = (EventHandler)handler;
-                    bool running = false;
-                    guardedWrapper = new EventHandler((sender, e) =>
+                    if (existing.Inner != null && IsHandlerAttached(existing.Inner.Target))
                     {
-                        if (running)
-                            return;
-                        running = true;
-                        try
-                        {
-                            inner(sender, e);
-                        }
-                        finally
-                        {
-                            running = false;
-                        }
-                    });
-                    selectionHandler = inner;
-                    candidate = guardedWrapper;
-                    guarded = true;
+                        innerHandler = existing.Inner;
+                        wrapperHandler = existing.Wrapper;
+                    }
+                    else
+                    {
+                        // The SelectionMouseHandler detached itself (for example ActiveInputHandler was switched
+                        // away); drop the stale wrapper instead of keeping the handler alive.
+                        changed = true;
+                        continue;
+                    }
+                }
+                else if (handler.Target?.GetType().FullName == "AvaloniaEdit.Editing.SelectionMouseHandler")
+                {
+                    var raw = (EventHandler)handler;
+                    if (!IsHandlerAttached(raw.Target))
+                    {
+                        changed = true;
+                        continue;
+                    }
+
+                    if (wrapperHandler != null && innerHandler != null && innerHandler.Equals(raw))
+                    {
+                        // A copy added after re-attaching the same handler; keep only the guarded wrapper.
+                        changed = true;
+                        continue;
+                    }
+
+                    innerHandler = raw;
+                    wrapperHandler = CreateGuardedWrapper(raw);
+                    candidate = wrapperHandler;
+                    changed = true;
+                    textArea = GetTextArea(raw.Target) ?? textArea;
                 }
 
                 rebuilt = rebuilt == null ? (EventHandler)candidate : (EventHandler)Delegate.Combine(rebuilt, candidate);
             }
 
-            if (!guarded)
-                return;
+            if (wrapperHandler == null)
+            {
+                if (existing != null)
+                {
+                    // Stay subscribed to ActiveInputHandlerChanged while the text view is attached so that a
+                    // later restore of the default input handler is guarded again.
+                    if (!ReferenceEquals(existing.Inner, null) || !ReferenceEquals(existing.Wrapper, null))
+                    {
+                        Guarded.Remove(textView);
+                        Guarded.Add(textView, new GuardedHandlers
+                        {
+                            Inner = null,
+                            Wrapper = null,
+                            TextArea = existing.TextArea,
+                            ActiveInputHandlerChanged = existing.ActiveInputHandlerChanged
+                        });
+                    }
+                }
 
-            Guarded.Add(textView, new GuardedHandlers(selectionHandler, guardedWrapper));
+                if (changed || !ReferenceEquals(rebuilt, handlers))
+                    ScrollOffsetChangedField.SetValue(textView, rebuilt ?? handlers);
+                return;
+            }
+
+            if (existing != null &&
+                ReferenceEquals(existing.Inner, innerHandler) &&
+                ReferenceEquals(existing.Wrapper, wrapperHandler) &&
+                ReferenceEquals(existing.TextArea, textArea))
+            {
+                if (changed || !ReferenceEquals(rebuilt, handlers))
+                    ScrollOffsetChangedField.SetValue(textView, rebuilt);
+                return;
+            }
+
+            EventHandler activeInputHandlerChanged = existing?.ActiveInputHandlerChanged;
+            if (existing != null && existing.TextArea != null && !ReferenceEquals(existing.TextArea, textArea))
+                existing.TextArea.ActiveInputHandlerChanged -= existing.ActiveInputHandlerChanged;
+
+            if (activeInputHandlerChanged == null)
+                activeInputHandlerChanged = (_, _) => GuardSelectionScrollHandler(textView);
+
+            if (textArea != null &&
+                (existing?.TextArea == null ||
+                 !ReferenceEquals(existing.TextArea, textArea) ||
+                 existing.ActiveInputHandlerChanged == null))
+            {
+                textArea.ActiveInputHandlerChanged += activeInputHandlerChanged;
+            }
+
+            Guarded.Remove(textView);
+            Guarded.Add(textView, new GuardedHandlers
+            {
+                Inner = innerHandler,
+                Wrapper = wrapperHandler,
+                TextArea = textArea,
+                ActiveInputHandlerChanged = activeInputHandlerChanged
+            });
+
             ScrollOffsetChangedField.SetValue(textView, rebuilt);
+        }
+
+        private static EventHandler CreateGuardedWrapper(EventHandler inner)
+        {
+            bool running = false;
+            return new EventHandler((sender, e) =>
+            {
+                if (running)
+                    return;
+                running = true;
+                try
+                {
+                    inner(sender, e);
+                }
+                finally
+                {
+                    running = false;
+                }
+            });
+        }
+
+        private static bool IsHandlerAttached(object target)
+        {
+            if (target is not ITextAreaInputHandler handler)
+                return false;
+
+            TextArea textArea = handler.TextArea;
+            if (textArea == null)
+                return false;
+
+            ITextAreaInputHandler active = textArea.ActiveInputHandler;
+            if (ReferenceEquals(active, target))
+                return true;
+
+            if (active is TextAreaDefaultInputHandler defaultHandler)
+                return defaultHandler.IsAttached && ReferenceEquals(defaultHandler.MouseSelection, target);
+
+            if (active is TextAreaInputHandler textAreaInputHandler)
+                return textAreaInputHandler.IsAttached &&
+                       textAreaInputHandler.NestedInputHandlers.Contains((ITextAreaInputHandler)target);
+
+            return false;
+        }
+
+        private static TextArea GetTextArea(object target)
+        {
+            return (target as ITextAreaInputHandler)?.TextArea;
         }
     }
 }
