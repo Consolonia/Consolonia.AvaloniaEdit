@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Avalonia;
@@ -245,8 +246,18 @@ namespace Consolonia.AvaloniaEdit
                 return defaultHandler.IsAttached && ReferenceEquals(defaultHandler.MouseSelection, target);
 
             if (active is TextAreaInputHandler textAreaInputHandler)
-                return textAreaInputHandler.IsAttached &&
-                       textAreaInputHandler.NestedInputHandlers.Contains((ITextAreaInputHandler)target);
+                return textAreaInputHandler.IsAttached && ContainsHandler(textAreaInputHandler, target);
+
+            return false;
+        }
+
+        private static bool ContainsHandler(ITextAreaInputHandler handler, object target)
+        {
+            if (ReferenceEquals(handler, target))
+                return true;
+
+            if (handler is TextAreaInputHandler composite && composite.IsAttached)
+                return composite.NestedInputHandlers.Any(child => ContainsHandler(child, target));
 
             return false;
         }

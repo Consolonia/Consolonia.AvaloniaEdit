@@ -16,10 +16,6 @@ using NUnit.Framework;
 
 namespace Consolonia.AvaloniaEdit.Tests
 {
-    /// <summary>
-    ///     Clicking into the empty space below the document after scrolling to the bottom must not send the text
-    ///     view into a SelectionMouseHandler / MakeVisible feedback loop, see issue #9.
-    /// </summary>
     [TestFixture]
     public class ScrollOffsetSelectionTests : TextEditorTestsBase
     {
@@ -142,6 +138,17 @@ namespace Consolonia.AvaloniaEdit.Tests
                     .Count(d => d.Target?.GetType().FullName == "AvaloniaEdit.Editing.SelectionMouseHandler");
             }
 
+            int GuardedSelectionHandlerCount()
+            {
+                var handlers = (EventHandler)scrollOffsetChangedField.GetValue(Editor.TextArea.TextView)!;
+                return handlers.GetInvocationList()
+                    .Count(d => d.Target != null && d.Target.GetType()
+                        .GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                        .Any(f => f.FieldType == typeof(EventHandler) &&
+                                  string.Equals((f.GetValue(d.Target) as EventHandler)?.Target?.GetType().FullName,
+                                      "AvaloniaEdit.Editing.SelectionMouseHandler")));
+            }
+
             try
             {
                 await Dispatcher.UIThread.InvokeAsync(() =>
@@ -155,8 +162,13 @@ namespace Consolonia.AvaloniaEdit.Tests
                     area.ActiveInputHandler = area.DefaultInputHandler;
                 });
 
-                Assert.That(RawSelectionHandlerCount(), Is.Zero,
-                    "the restored SelectionMouseHandler subscription must be guarded, not left raw beside a wrapper");
+                Assert.Multiple(() =>
+                {
+                    Assert.That(RawSelectionHandlerCount(), Is.Zero,
+                        "the restored SelectionMouseHandler subscription must be guarded, not left raw beside a wrapper");
+                    Assert.That(GuardedSelectionHandlerCount(), Is.GreaterThanOrEqualTo(1),
+                        "the restored SelectionMouseHandler subscription must still exist inside a guard wrapper");
+                });
             }
             finally
             {
